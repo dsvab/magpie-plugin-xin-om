@@ -1,4 +1,4 @@
-// core/probe.mjs — 模型工具能力探测（仅星驰适配器调用）。
+// core/probe.mjs — 模型工具能力探测，共用核心（星驰、OmniAI 两站共用）。
 // 强制 tool_choice 的小请求：2xx=true；明确不支持=false；
 // 限流/5xx/模型不在池/网络错=null（没测出来，保留原值，不当成不支持）。
 export const PROBE_TTL_MS = 6 * 60 * 60 * 1000;

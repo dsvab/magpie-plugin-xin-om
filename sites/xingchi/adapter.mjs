@@ -12,7 +12,8 @@ import { parseGatewayUsage, checkinWindow } from "../../core/usage.mjs";
 import { probeToolSupport, cachedProbe, rememberProbe, mapWithLimit } from "../../core/probe.mjs";
 import { ALLOWED_UA_TOKENS, UA_PRESETS, DEFAULT_UA, uaToken, resolveUserAgent, pickUserAgent } from "../../core/ua.mjs";
 import { MODELS, CLAUDE_OPUS_MODELS, isClaudeModel, liveModelLimit, modelDisplayName } from "./models.mjs";
-import { packResponsesHistory, countResponsesModelTurns } from "./history.mjs";
+import { packResponsesHistory, countResponsesModelTurns } from "../../core/history.mjs";
+import { normalizeResponsesBody as coreNormalize, withClaudeCodeIdentity as coreWithIdentity } from "../../core/responses.mjs";
 import { openBrowserSession } from "./browser.mjs";
 
 export const PROVIDER = "xingchi";
@@ -58,50 +59,12 @@ function modelInBody(text) {
   } catch { return null; }
 }
 function withClaudeCodeIdentity(body) {
-  const prepend = (value) => {
-    if (typeof value === "string" && value) return `${CLAUDE_CODE_IDENTITY}\n\n${value}`;
-    if (Array.isArray(value)) return [{ type: "text", text: CLAUDE_CODE_IDENTITY }, ...value];
-    return CLAUDE_CODE_IDENTITY;
-  };
-  const field = "input" in body ? "instructions" : Array.isArray(body.messages) ? "system" : null;
-  if (!field || CLAUDE_CODE_IDENTITY_PATTERN.test(JSON.stringify(body[field] ?? ""))) return body;
-  return { ...body, [field]: prepend(body[field]) };
+  return coreWithIdentity(body);
 }
-function itemText(item) {
-  const c = item?.content;
-  if (typeof c === "string") return c;
-  if (Array.isArray(c)) return c.map((p) => (typeof p === "string" ? p : typeof p?.text === "string" ? p.text : "")).filter(Boolean).join("\n");
-  return "";
-}
-// Responses 改写：删 previous_response_id、强制 store:false、system/developer 提升为 instructions。
+// Responses 改写在共用核心 core/responses.mjs：删 previous_response_id、强制
+// store:false、system/developer 提升为 instructions，固定 100/95 历史封装。
 export function normalizeResponsesBody(text, { historyPacking = true } = {}) {
-  let body;
-  try { body = JSON.parse(text); } catch { return text; }
-  if (!body || typeof body !== "object") return text;
-  if (!("input" in body)) return text;
-  if ("previous_response_id" in body) delete body.previous_response_id;
-  body.store = false;
-  if (!isClaudeModel(body.model) && body.reasoning && typeof body.reasoning === "object") {
-    const effort = String(body.reasoning.effort ?? "").toLowerCase();
-    let next = body.reasoning;
-    if (effort === "max" || effort === "ultra") next = { ...next, effort: "xhigh" };
-    if (next.summary === undefined) next = { ...next, summary: "auto" };
-    body.reasoning = next;
-  }
-  if (Array.isArray(body.input)) {
-    const kept = [], systemParts = [];
-    for (const item of body.input) {
-      const role = item && typeof item === "object" ? item.role : undefined;
-      if (role === "system" || role === "developer") { const t = itemText(item); if (t) systemParts.push(t); continue; }
-      kept.push(item);
-    }
-    if (systemParts.length) {
-      if (kept.length) { body.input = kept; body.instructions = [body.instructions, ...systemParts].filter(Boolean).join("\n\n"); }
-      else { body.input = [{ role: "user", content: [{ type: "input_text", text: systemParts.join("\n\n") }] }]; delete body.instructions; }
-    }
-  }
-  if (historyPacking) body.input = packResponsesHistory(body.input);
-  return JSON.stringify(body);
+  return coreNormalize(text, { historyPacking, isClaude: isClaudeModel });
 }
 function sameOriginAsBase(input, baseUrl) {
   try {

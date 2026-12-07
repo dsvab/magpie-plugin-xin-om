@@ -1,4 +1,4 @@
-// core/ua.mjs — User-Agent 白名单处理（仅星驰适配器调用）。
+// core/ua.mjs — User-Agent 白名单处理，共用核心（星驰、OmniAI 两站共用）。
 // 网关按 UA 第一段判定客户端：只看第一段，大小写不敏感，必须是 "<token>/…" 形式。
 export const ALLOWED_UA_TOKENS = new Set([
   "claude-cli", "claude-code", "opencode", "omp", "pi", "cline", "cursor", "trae",

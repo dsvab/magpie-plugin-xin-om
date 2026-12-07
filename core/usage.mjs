@@ -13,12 +13,14 @@ export function balanceWindow(balance, unit = "USD") {
 }
 export function checkinWindow(status) {
   if (!status || status.enabled === false) return null;
-  const total = typeof status.total_count === "number" ? status.total_count : 0;
+  // 星驰：total_count / claimed_today / next_claim_at；OmniAI：streak / checked_in / can_checkin。
+  const total = typeof status.total_count === "number" ? status.total_count : typeof status.streak === "number" ? status.streak : 0;
   const amount = typeof status.amount === "number" ? status.amount : 0;
   const next = typeof status.next_claim_at === "string" ? status.next_claim_at : "";
+  const claimed = status.claimed_today === true || status.checked_in === true || status.can_checkin === false;
   return {
     name: "每日签到",
-    display: status.claimed_today === true
+    display: claimed
       ? `今日已签到 · 累计 ${total} 次`
       : `今日可签到 · 奖励 ${amount} 额度`,
     ...(next ? { resetsAt: next } : {}),

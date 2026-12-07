@@ -24,13 +24,21 @@ const MODEL = ids[0];
 console.log("本次测试用的模型:", MODEL);
 let failed = false;
 const ok = (s) => s >= 200 && s < 300;
-// OmniAI 无自定义 loader：用默认 fetch + key 直接打网关，验证 key 与模型可用。
-const res = await fetch(`${BASE}/chat/completions`, {
+// 走插件自己的 loader.fetch（Responses 改写、Claude 身份、UA、分组换 key 都在里面），
+// 验证 key 与模型可用；再补一个 Chat Completions 请求，验证 messages 体也能走 loader。
+const res = await loader.fetch(`${BASE}/responses`, {
   method: "POST",
-  headers: { authorization: `Bearer ${KEY}`, "content-type": "application/json" },
+  headers: { "content-type": "application/json" },
+  body: JSON.stringify({ model: MODEL, input: [{ role: "user", content: "say hi" }], max_output_tokens: 20 }),
+});
+console.log("responses status:", res.status, "|", (await res.text()).slice(0, 200));
+if (!ok(res.status)) failed = true;
+const res2 = await loader.fetch(`${BASE}/chat/completions`, {
+  method: "POST",
+  headers: { "content-type": "application/json" },
   body: JSON.stringify({ model: MODEL, messages: [{ role: "user", content: "say hi" }], max_tokens: 20 }),
 });
-console.log("chat status:", res.status, "|", (await res.text()).slice(0, 200));
-if (!ok(res.status)) failed = true;
+console.log("chat status:", res2.status, "|", (await res2.text()).slice(0, 200));
+if (!ok(res2.status)) failed = true;
 console.log(failed ? "SMOKE FAILED" : "SMOKE OK");
 process.exit(failed ? 1 : 0);

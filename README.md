@@ -36,11 +36,13 @@ core/                      共用核心，不含任何 if (site === ...) 分支
   checkin.mjs              签到映射 inactive / done / claimed / failed，重复领取按 done
   usage.mjs                余额/额度/签到窗口 -> 账号卡片
   errors.mjs               统一中文错误；日志里不出现密码、令牌、API key
-  probe.mjs                工具能力探测（仅星驰）：强制 tool_choice，缓存 6 小时，并发 ≤4
-  ua.mjs                   UA 白名单（仅星驰）
+  probe.mjs                工具能力探测：强制 tool_choice，缓存 6 小时，并发 ≤4
+  ua.mjs                   UA 白名单
+  history.mjs              固定 100/95 历史封装
+  responses.mjs            Responses 改写 + Claude 身份补句
   plugin.mjs               createPlugin(input, options, adapter)：钩子分发
 sites/xingchi/             星驰适配器：登录、签到、分组、Responses 改写、UA、历史封装
-sites/omniai/              OmniAI 适配器：登录、签到、余额
+sites/omniai/              OmniAI 适配器：登录、签到、分组、Responses 改写、UA、历史封装（与星驰一样）
 ```
 
 宿主规则（Magpie 官方文档）：一个插件可以导出多个函数来返回多个 provider，每个的钩子互相独立；入口文件不得导出辅助函数，只能导出插件函数和 `_internal` 对象。本包正是这样做的。
@@ -77,9 +79,9 @@ copy(JSON.stringify({
 
 签到接口在面板的 `/api/v1/user/checkin` 下，鉴权走网页登录的 JWT，不是 API key（拿 API key 去调会被判 `INVALID_TOKEN`）。
 
-### API key 必须绑定分组（星驰）
+### API key 必须绑定分组（两站一样）
 
-面板里的 API key 必须挂在一个分组上，否则网关直接回 403。插件会：先挑已绑定分组的 key；没有就从 `/api/v1/groups/available` 取一个可用分组；只有插件自己建的 `magpie` 名孤儿 key 时给它补分组；都没有就新建一把并带上 `group_id`。
+面板里的 API key 必须挂在一个分组上，否则网关直接回 403。插件会：先挑已绑定分组的 key；没有就从 `/api/v1/groups/available` 取一个可用分组；只有插件自己建的 `magpie` 名孤儿 key 时给它补分组；都没有就新建一把并带上 `group_id`。登录时还会为每个分组各配一把 key（现成的优先，没有就新建 `magpie-g<分组id>`）；OmniAI 单 key 兜底（没有分组信息时）新建的名字是 `magpie-1`，其余规则与星驰一致。
 
 ## 签到原理
 
@@ -109,21 +111,23 @@ magpie plugin options magpie-plugin-xin-om '{"xingchi":{"userAgent":"claude"},"o
 | `xingchi.codexAutoOpen` | `true` | 续接完成后在 Codex 桌面端打开新会话，仅自动续接开启时作用 |
 | `xingchi.userAgent` | （默认保留上游自带 UA） | 预设名 `opencode / claude / cline / cursor / omp / pi / kilo / roo`，或完整 UA 字符串 |
 | `xingchi.baseUrl` | `https://api.xingchiapi.com/v1` | 星驰网关地址 |
+| `omniai.historyPacking` | `true` | 历史封装开关，与星驰一样 |
+| `omniai.userAgent` | （默认保留上游自带 UA） | 预设名与星驰一样，或完整 UA 字符串 |
 | `omniai.baseUrl` | `https://sub.omniai.cc` | OmniAI 站点地址，自建 Sub2API 时改成自己的域名 |
 
-## 星驰特有行为
+## 两站共有的行为（星驰、OmniAI 一样）
 
 ### 历史封装：固定 100/95
 
-Responses `input` 里 user 消息超过 **100** 条时，保留最近 **95** 条 user 消息的原生结构，更早的历史打包成**一条** user 消息，内容是原文 JSON 数组（带说明头），不是摘要，角色与字段原样保留。再次超限时先展开旧封装再打包，不会层层嵌套。`xingchi.historyPacking=false` 可关闭。
+Responses `input` 里 user 消息超过 **100** 条时，保留最近 **95** 条 user 消息的原生结构，更早的历史打包成**一条** user 消息，内容是原文 JSON 数组（带说明头），不是摘要，角色与字段原样保留。再次超限时先展开旧封装再打包，不会层层嵌套。`historyPacking=false` 可关闭（按站点分：`xingchi.historyPacking` / `omniai.historyPacking`）。
 
 ### Responses 协议改写
 
 网关不支持 `previous_response_id` 与 `store` 链，`input` 里的 system / developer 角色会被丢弃。插件强制 `store:false`、删 `previous_response_id`，把 system/developer 提升为 `instructions`；只剩 system 时降级成一条 user 消息。GPT 的 `max/ultra` 推理档位落到 `xhigh` 并加 `summary:"auto"`，Claude 保留 `max`。
 
-### Claude 身份补句（默认开启）
+### Claude 身份补句（默认开启，两站一样）
 
-星驰只放行系统提示里带 Claude Code 身份的 Claude 请求，所以发往星驰的 Claude 请求如果没有带，插件会在 `system` 或 `instructions` 最前面补上 `You are Claude Code, Anthropic's official CLI for Claude.`；真 Claude Code 自带这句，原样不动。**这是星驰适配器为应对网关白名单的行为，可能违反星驰的使用规则**，请自行评估。
+星驰只放行系统提示里带 Claude Code 身份的 Claude 请求，OmniAI 同样默认开启补句：发往两站的 Claude 请求如果没有带，插件会在 `system` 或 `instructions` 最前面补上 `You are Claude Code, Anthropic's official CLI for Claude.`；真 Claude Code 自带这句，原样不动。**这是适配器为应对网关白名单的行为，可能违反站点的使用规则**，请自行评估。
 
 ### UA 处理
 
@@ -137,7 +141,9 @@ Responses `input` 里 user 消息超过 **100** 条时，保留最近 **95** 条
 
 网关按模型分上游账号池，池子会变，所以插件登录后逐个实测：发一个带 `tools` 且 `tool_choice` 强制调用的小请求。2xx=支持，明确不支持=不支持，限流/5xx/模型不在池/网络错=没测出来（保留原值）。结果按（网关,key,模型）缓存 6 小时，并发 ≤4。Claude 模型不探测。
 
-### Codex 自动续接（可选）
+### Codex 自动续接（可选，仅星驰）
+
+OmniAI 不做 Codex 自动续接：续接脚本是星驰 Responses 会话用的，与 OmniAI 无关，所以 `omniai` 没有 `codexAutoHandoff` / `codexAutoOpen` 这两个选项。
 
 打开插件选项，把 `xingchi.codexAutoHandoff` 设为 `true`，并把 `examples/codex-handoff.hooks.json` 的 Stop 条目合并进 Codex 的 `hooks.json`（把脚本路径改成实际绝对路径）。固定上限 100 轮，达到 95 个 Codex 用户回合后，在回复结束时创建续接会话，沿用工作目录与 Magpie 模型路由，只读权限启动，标题为 `星驰续接 · YYYY-MM-DD HH:mm:ss`。每个旧会话最多尝试创建一次。
 
@@ -154,8 +160,8 @@ Responses `input` 里 user 消息超过 **100** 条时，保留最近 **95** 条
 2. 星驰：同一模型在不同分组可能走不同上游账号，工具能力会变，以实时探测为准。
 3. OmniAI：开了 TOTP 两步验证的账号不支持邮箱密码自动登录，改用 API key。
 4. OmniAI：模型广场已关闭，模型清单走网关 `/v1/models`。
-5. OmniAI：直接贴 API key 登录时没有余额显示（余额要走面板 JWT）。
-6. 两个站点的账号、缓存、profile 目录互相隔离，缓存文件名前缀分别为 `xingchi-` / `omniai-`（如 `xingchi-groups.json`）。
+5. OmniAI：直接贴 API key 登录时没有余额显示，也没有签到窗口（余额、签到都要走面板 JWT，邮箱密码登录才有）。
+6. 两个站点的账号、缓存、profile 目录互相隔离，缓存文件名前缀分别为 `xingchi-` / `omniai-`（如 `xingchi-groups.json` / `omniai-groups.json`）。
 
 ## 从旧的两个插件迁移
 
