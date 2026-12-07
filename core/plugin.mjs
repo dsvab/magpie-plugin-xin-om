@@ -26,6 +26,9 @@ export function createPlugin(input, options, adapter) {
     apiBase,
     userAgent: resolveUserAgent(siteOpts.userAgent),
     historyPacking: siteOpts.historyPacking !== false,
+    // 自动签到开关：默认 true（Magpie 每天调一次 auth.checkin）；设 false
+    // 时两站 adapter 的 checkin 都直接返回 inactive，不发任何请求。
+    checkinEnabled: siteOpts.checkinEnabled !== false,
     codexAutoHandoff: siteOpts.codexAutoHandoff === true,
     codexAutoOpen: siteOpts.codexAutoOpen !== false,
     groupRoutes: new Map(),

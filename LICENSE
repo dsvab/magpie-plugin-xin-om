@@ -1,6 +1,6 @@
 MIT License
 
-Copyright (c) magpie-plugin-xin-om contributors
+Copyright (c) magpie-plugin-xin-om contributors, postdare / 2228293026, KerwinZheung
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -19,17 +19,3 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
-
----
-
-Source notices (both upstream projects are MIT licensed):
-
-- magpie-plugin-xingchi
-  Copyright (c) postdare / 2228293026
-  Source: https://github.com/2228293026/magpie-plugin-xingchi
-  Licensed under the MIT License.
-
-- magpie-plugin-omniai
-  Copyright (c) KerwinZheung
-  Source: https://github.com/KerwinZheung/magpie-plugin-omniai
-  Licensed under the MIT License.

@@ -98,9 +98,16 @@ Magpie 每个北京日为每个已登录账号调一次 `auth.checkin`，结果�
 
 OmniAI 的签到规则（站方）：首日 $288，连续每天多 $10，漏签重置，每月 1 日重置。星驰的签到金额由面板返回，不写死。
 
+自动签到没有单独的开关页面：两站默认每天自动跑一次，`checkinEnabled` 设 `false` 可关掉。注意 `checkinEnabled` 只是插件自家的开关：宿主（Magpie）里该 provider 的签到总开关关了，插件这边开着也没用，两层都要开才跑。如果 OmniAI 签到一直没显示，先看账号是不是过期了（日志里出现 `lapsed OmniAI …` 就是过期了），过期要先用邮箱密码重新登录一次 `magpie plugin login omniai`，只贴 API key 登录是没有签到和余额的。
+
+登录信息保存在 `~/.config/magpie/plugin-auth.json`（600 权限），与 OpenCode 的 `auth.json` 同形；密码、令牌、API key 不写进代码与日志。
+
 ## 选项说明（按站点分组，不会互相覆盖）
 
+如果插件设置界面里看不到下面这些项，说明 Mac 上装的还是旧版插件：先重新跑一次安装命令更新到最新版，再进设置看。
+
 ```sh
+magpie plugin add github:dsvab/magpie-plugin-xin-om
 magpie plugin options magpie-plugin-xin-om '{"xingchi":{"userAgent":"claude"},"omniai":{"baseUrl":"https://sub.omniai.cc"}}'
 ```
 
@@ -109,11 +116,40 @@ magpie plugin options magpie-plugin-xin-om '{"xingchi":{"userAgent":"claude"},"o
 | `xingchi.historyPacking` | `true` | 历史封装开关。关掉后超轮次时按提示新建会话 |
 | `xingchi.codexAutoHandoff` | `false` | Codex 自动续接（见下） |
 | `xingchi.codexAutoOpen` | `true` | 续接完成后在 Codex 桌面端打开新会话，仅自动续接开启时作用 |
-| `xingchi.userAgent` | （默认保留上游自带 UA） | 预设名 `opencode / claude / cline / cursor / omp / pi / kilo / roo`，或完整 UA 字符串 |
+| `xingchi.userAgent` | 空（保留上游自带 UA） | 预设名 `opencode / claude / cline / cursor / omp / pi / kilo / roo`，或完整 UA 字符串；空着就是以前的行为，填了才覆盖 |
+| `xingchi.checkinEnabled` | `true` | 自动签到开关。关掉后 Magpie 调签到直接返回 `inactive`，不发请求 |
 | `xingchi.baseUrl` | `https://api.xingchiapi.com/v1` | 星驰网关地址 |
-| `omniai.historyPacking` | `true` | 历史封装开关，与星驰一样 |
-| `omniai.userAgent` | （默认保留上游自带 UA） | 预设名与星驰一样，或完整 UA 字符串 |
+| `omniai.historyPacking` | `true` | 历史封装开关，与星驰一样（固定 100/95，见下） |
+| `omniai.userAgent` | 空（保留上游自带 UA） | 预设名与星驰一样，或完整 UA 字符串；空着就是以前的行为，填了才覆盖 |
+| `omniai.checkinEnabled` | `true` | 自动签到开关，与星驰一样。关掉后返回 `inactive` |
+| `omniai.modelLimits` | `{}`（空，不限额） | 只有想自己写死某个模型的上下文/输出时才配（见下）。不配就交给 Magpie 自己识别 |
 | `omniai.baseUrl` | `https://sub.omniai.cc` | OmniAI 站点地址，自建 Sub2API 时改成自己的域名 |
+
+### 上下文大小：默认由 Magpie 自己识别，不写死
+
+插件默认**不写**模型的上下文/输出限额：OmniAI 的 `/v1/models` 只返回模型 id 和显示名，不带上下文窗口，插件猜一个 200000 写死反而会挡住 Magpie 自己的识别。Magpie 的查找顺序是：你用命令指定的单模型覆盖 → 该 provider 的 `*` → provider 自身清单 → models.dev。所以不配就是让它去 models.dev 查。
+
+想指定某个模型的上下文，直接用 Magpie 的命令（不用改插件设置）：
+
+```sh
+magpie model context omniai/gpt-6.1-sol 1000000
+magpie model output omniai/gpt-6.1-sol 64000
+```
+
+### OmniAI 模型限额自己填（`omniai.modelLimits`，可选覆盖）
+
+只有在你不想走 Magpie 识别、想在插件里写死时才配这个。三种写法都支持，优先级是单模型 > `"*"` 通配 > 全局默认：
+
+```sh
+# 数字 = 只定 context，output 仍交给 Magpie 识别
+magpie plugin options magpie-plugin-xin-om '{"omniai":{"modelLimits":{"gpt-6.1-sol":1000000}}}'
+# 对象 = context 和 output 一起定
+magpie plugin options magpie-plugin-xin-om '{"omniai":{"modelLimits":{"gpt-6.2-sol":{"context":1000000,"output":64000}}}}'
+# "*" = 所有没单独指定的模型都用这个值；defaultContext / defaultOutput 是更低一级的全局默认
+magpie plugin options magpie-plugin-xin-om '{"omniai":{"modelLimits":{"*":400000},"defaultContext":400000,"defaultOutput":32000}}'
+```
+
+非法值（负数、0、非数字）会被忽略并回落到不限额，不会报错。
 
 ## 两站共有的行为（星驰、OmniAI 一样）
 
@@ -156,8 +192,8 @@ OmniAI 不做 Codex 自动续接：续接脚本是星驰 Responses 会话用的�
 
 登录后插件拉网关实时清单（`/v1/models`），只列当前账号池真能用的文本模型；图片模型（`gpt-image-*`）过滤掉。
 
-- 星驰静态兜底：GPT-5.6/6/6.1 系 1050000/128000，`gpt-5.4-mini / 5.2` 400000/128000，`gpt-5.3-codex-spark` 128000/32000，`codex-auto-review` 128000/32768，Claude Opus 4.8/5/5.5 1000000/128000。
-- OmniAI 兜底：`gpt-6.1-sol / gpt-6-astra / gpt-6.2-sol / gpt-6.2-astra`，固定 200000/32000（OmniAI 不返回 limits，这是插件的固定值）。
+- 星驰静态兜底：GPT-5.6/6/6.1 系 1050000/128000，`gpt-5.4-mini / 5.2` 400000/128000，`gpt-5.3-codex-spark` 128000/32000，`codex-auto-review` 128000/32768，Claude Opus 4.8/5/5.5 1000000/128000。星驰模型带 `tag`（按上下文写：1050000 的 `"1M context"`、400000 的 `"400K context"`、128000 的 `"128K context"`），显示在模型负载旁边。
+- OmniAI 兜底：`gpt-6.1-sol / gpt-6-astra / gpt-6.2-sol / gpt-6.2-astra`，默认不限额（不写 limit），由 Magpie 按 models.dev / `magpie model context` 识别；想写死再用 `omniai.modelLimits`，见上。OmniAI 真实上下文未知，不编 `tag`。
 
 ## 已知限制
 

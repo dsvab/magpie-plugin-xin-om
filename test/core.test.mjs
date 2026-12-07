@@ -49,7 +49,10 @@ test("模型条目：能力在 capabilities，上游名在 api.id", () => {
   expect(m.capabilities.toolcall).toBe(true);
   expect(m.limit).toEqual({ context: 1050000, output: 128000 });
   const omni = modelEntry("gpt-6.1-sol", {});
-  expect(omni.limit).toEqual({ context: 200000, output: 32000 });
+  // 没给 context/output 就不填 limit，交给 Magpie 自己识别
+  expect(omni.limit).toBeUndefined();
+  const partial = modelEntry("gpt-6.1-sol", { context: 1000000 });
+  expect(partial.limit).toEqual({ context: 1000000 });
   const claude = modelEntry("claude-opus-5", {});
   expect(claude.api.npm).toBe("@ai-sdk/anthropic");
 });
@@ -99,4 +102,34 @@ test("日志脱敏：不出现 key / token", () => {
   const s = redactSecrets('key sk-abcdefgh12345678 token Bearer abcdefgh.12345678');
   expect(s).not.toContain("sk-abcdefgh");
   expect(s).toContain("sk-…");
+});
+
+test("签到映射 M3：can_checkin=false 是已签（done），不是 claimed/0 额度", () => {
+  const r = classifyCheckin({ enabled: true, checked_in: false, can_checkin: false, streak: 5, total_count: 12 });
+  expect(r.outcome).toBe("done");
+  expect(r.credit).toBeUndefined();
+  // streak 优先用状态里的 streak（连续天数），不是 total_count（累计）
+  expect(r.streak).toBe(5);
+  const noStreak = classifyCheckin({ enabled: true, claimed_today: true, total_count: 3 });
+  expect(noStreak.streak).toBe(3);
+  const claimed = classifyCheckin({ enabled: true, checked_in: false, can_checkin: true, streak: 2, total_count: 9 }, 300);
+  expect(claimed.outcome).toBe("claimed");
+  expect(claimed.streak).toBe(2);
+});
+test("runCheckin M3：can_checkin=false 不调领取，直接 done", async () => {
+  const r = await runCheckin({
+    getStatus: async () => ({ status: { enabled: true, checked_in: false, can_checkin: false, streak: 4 } }),
+    doClaim: async () => { throw new Error("不应调用领取"); },
+  });
+  expect(r.outcome).toBe("done");
+  expect(r.streak).toBe(4);
+});
+test("withFallback M4：空清单兜底打标记，不清空原列表", () => {
+  const { withFallback } = _internal;
+  const fallback = { "gpt-6.1-sol": { id: "gpt-6.1-sol", name: "GPT-6.1 Sol" } };
+  const out = withFallback(fallback, "网关暂时拉不到清单，已保留上次的列表");
+  expect(Object.keys(out)).toEqual(["gpt-6.1-sol"]);
+  expect(out[Symbol.for("magpie.fellBack")]).toBe(true);
+  expect(out[Symbol.for("magpie.fellBackWhy")]).toContain("已保留上次的列表");
+  expect(fallback[Symbol.for("magpie.fellBack")]).toBeUndefined();
 });

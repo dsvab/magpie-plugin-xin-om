@@ -9,7 +9,7 @@ import { normalizeResponsesBody as xingchiNormalize } from "./sites/xingchi/adap
 import { packResponsesHistory, packChatMessages } from "./sites/xingchi/history.mjs";
 import { unwrap, isSuccess, extractList } from "./core/http.mjs";
 import { classifyCheckin, runCheckin } from "./core/checkin.mjs";
-import { modelEntry } from "./core/models.mjs";
+import { modelEntry, resolveModelLimits, parseModelLimits, withFallback } from "./core/models.mjs";
 import { uaToken, pickUserAgent, resolveUserAgent, DEFAULT_UA } from "./core/ua.mjs";
 import { probeToolSupport, cachedProbe, rememberProbe, mapWithLimit } from "./core/probe.mjs";
 import { redactSecrets } from "./core/errors.mjs";
@@ -27,7 +27,7 @@ export const _internal = {
   packChatMessages,
   unwrap, isSuccess, extractList,
   classifyCheckin, runCheckin,
-  modelEntry,
+  modelEntry, resolveModelLimits, parseModelLimits, withFallback,
   uaToken, pickUserAgent, resolveUserAgent, DEFAULT_UA,
   probeToolSupport, cachedProbe, rememberProbe, mapWithLimit,
   redactSecrets,

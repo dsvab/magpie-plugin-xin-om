@@ -186,3 +186,68 @@ test("loader：Chat Completions 101 条 user 消息也打包成 95 条原生 + 1
     expect(nativeUsers[0].content).toBe("user 6");
   } finally { globalThis.fetch = orig; }
 });
+
+test("M8：网页令牌无 email 时用令牌指纹当 accountId，同一令牌稳定、不同令牌不同", () => {
+  const fp = _internal.xingchi.tokenFingerprintId;
+  expect(fp("jwt-abc")).toBe(fp("jwt-abc"));
+  expect(fp("jwt-abc")).not.toBe(fp("jwt-def"));
+  expect(fp("jwt-abc")).toMatch(/^token-[0-9a-f]{16}$/);
+  expect(fp("jwt-abc")).not.toContain("jwt-abc");
+});
+test("S1：星驰静态模型带 tag（≤16 字符），按上下文写", async () => {
+  const plugin = await XingchiPlugin({}, {});
+  const cfg = {};
+  await plugin.config(cfg);
+  const models = cfg.provider.xingchi.models;
+  expect(models["gpt-6.1-sol"].tag).toBe("1M context");
+  expect(models["gpt-5.4-mini"].tag).toBe("400K context");
+  expect(models["gpt-5.3-codex-spark"].tag).toBe("128K context");
+  for (const m of Object.values(models)) expect(m.tag.length).toBeLessThanOrEqual(16);
+});
+test("M7 refresh：星驰返回面板新 token 做 access，API key 用 key 字段原样带回", async () => {
+  const orig = globalThis.fetch;
+  try {
+    globalThis.fetch = async (url, init) => {
+      if (String(url).includes("/auth/refresh")) {
+        return new Response(JSON.stringify({ code: 0, data: { access_token: "jwt-new", refresh_token: "r-new", expires_in: 3600 } }), { status: 200 });
+      }
+      return new Response("{}", { status: 200 });
+    };
+    const plugin = await XingchiPlugin({}, {});
+    const r = await plugin.auth.refresh({ type: "oauth", access: "sk-old", refresh: "r-old", panelToken: "jwt-old", metadata: { accessToken: "jwt-old", refreshToken: "r-old" } });
+    expect(r.access).toBe("jwt-new");
+    expect(r.key).toBe("sk-old");
+    expect(r.panelToken).toBe("jwt-new");
+    expect(r.refresh).toBe("r-new");
+    expect(r.expires).toBeGreaterThan(Date.now());
+    expect(r.metadata.accessToken).toBe("jwt-new");
+  } finally { globalThis.fetch = orig; }
+});
+test("M7 refresh：星驰续期失败返回空对象，不抛错", async () => {
+  const orig = globalThis.fetch;
+  try {
+    globalThis.fetch = async () => new Response(JSON.stringify({ code: 401, message: "bad" }), { status: 401 });
+    const plugin = await XingchiPlugin({}, {});
+    const r = await plugin.auth.refresh({ type: "oauth", access: "sk-old", refresh: "r-old", panelToken: "jwt-old" });
+    expect(r).toEqual({});
+    expect(await plugin.auth.refresh({ type: "oauth", access: "sk-old" })).toEqual({});
+  } finally { globalThis.fetch = orig; }
+});
+test("M4 listModels：多分组全失败返回兜底并打 fellBack，不清空", async () => {
+  const orig = globalThis.fetch;
+  try {
+    globalThis.fetch = async (url, init) => {
+      const u = String(url);
+      if (u.endsWith("/groups/available")) return new Response(JSON.stringify({ code: 0, data: [{ id: 3, name: "A", rate_multiplier: 1 }] }), { status: 200 });
+      if (new URL(u).pathname.endsWith("/keys")) return Response.json({ code: 0, data: { items: [{ id: 1, group_id: 3, status: "active", key: "sk-g3" }] } });
+      if (u.endsWith("/models")) return new Response(JSON.stringify({ data: [] }), { status: 200 });
+      return new Response("{}", { status: 200 });
+    };
+    const plugin = await XingchiPlugin({ client: { auth: { set: async () => {} } } }, {});
+    const fallback = { "gpt-6.1-sol": { id: "gpt-6.1-sol", name: "GPT-6.1 Sol" } };
+    const out = await plugin.provider.models({ models: fallback }, { auth: { type: "api", key: "sk-g3", metadata: { accessToken: "jwt", primaryGroup: 3 } } });
+    expect(Object.keys(out)).toEqual(["gpt-6.1-sol"]);
+    expect(out[Symbol.for("magpie.fellBack")]).toBe(true);
+    expect(out[Symbol.for("magpie.fellBackWhy")]).toContain("已保留上次的列表");
+  } finally { globalThis.fetch = orig; }
+});

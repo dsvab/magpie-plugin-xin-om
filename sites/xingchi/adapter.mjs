@@ -1,12 +1,13 @@
 // sites/xingchi/adapter.mjs — 星驰适配器：声明本站点的全部差异。
 // 核心（core/*）不知道站点名；这里声明登录、签到、分組、Responses 改写、UA、探测。
+import { createHash } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import { dirname, join as joinPath } from "node:path";
 import { fileURLToPath } from "node:url";
 import { httpJson } from "../../core/http.mjs";
 import { panelRequest, panelSucceeded, refreshPanelSession, persistRefreshed } from "../../core/panel.mjs";
 import { listGroups, listPanelKeys, resolvePanelApiKey, resolveGroupId, ensureGroupKeys, collectGroupKeys, isActiveKey } from "../../core/keys.mjs";
-import { modelEntry, listModels } from "../../core/models.mjs";
+import { modelEntry, listModels, withFallback } from "../../core/models.mjs";
 import { classifyCheckin, runCheckin } from "../../core/checkin.mjs";
 import { parseGatewayUsage, checkinWindow } from "../../core/usage.mjs";
 import { probeToolSupport, cachedProbe, rememberProbe, mapWithLimit } from "../../core/probe.mjs";
@@ -33,6 +34,13 @@ export function apiKeyOf(auth) { return auth?.key ?? auth?.access ?? auth?.metad
 export function panelTokenOf(auth) { return auth?.panelToken ?? auth?.metadata?.panelToken ?? auth?.metadata?.accessToken ?? ""; }
 export function refreshTokenOf(auth) { return auth?.refresh ?? auth?.metadata?.refreshToken ?? ""; }
 export function emailOf(auth) { return auth?.accountId ?? auth?.metadata?.email ?? undefined; }
+// 面板 /auth/me 不返回 email 时的兜底账号标识：对 access_token 做 SHA-256
+// 指纹，只存指纹前 16 位、不存令牌本身。同一令牌重登得到同一 id（不会
+// 变成新账号），不同令牌 id 不同（多账号不会撞在一起）。
+export function tokenFingerprintId(accessToken) {
+  const fp = createHash("sha256").update(String(accessToken ?? "")).digest("hex").slice(0, 16);
+  return `token-${fp}`;
+}
 export function parseTokenInput(raw) {
   const text = String(raw ?? "").trim();
   if (!text) return { accessToken: "", refreshToken: "" };
@@ -105,7 +113,9 @@ function wireEntry(entry, { apiId, name, rate, reasoning = true } = {}) {
 function modelEntryFor(spec, id, toolCall = true) {
   const variants = {};
   for (const e of spec.efforts) variants[e] = {};
-  return { id, name: spec.name, limit: { context: spec.context, output: spec.output }, reasoning: true, tool_call: toolCall, modalities: { input: ["text"] }, variants };
+  // tag 是 Magpie 官方模型字段（≤16 字符，纯文本）：按站方公布的上下文
+  // 写，1M/400K/128K；OmniAI 真实值未知，不编 tag。
+  return { id, name: spec.name, tag: spec.tag, limit: { context: spec.context, output: spec.output }, reasoning: true, tool_call: toolCall, modalities: { input: ["text"] }, variants };
 }
 
 export const xingchiAdapter = {
@@ -129,8 +139,10 @@ export const xingchiAdapter = {
         authorize: async () => {
           const session = await openBrowserSession(PANEL_LOGIN, { targetPrefix: `${PANEL_SITE}/` });
           return {
-            url: "", instructions: "在刚打开的浏览器窗口里登录星驰（xingchiapi.com），登录完插件会自动接手。",
-            method: "auto", opened: true,
+            // magpie 会打开 url：填真实登录页。插件自己开浏览器时也以此为准，
+            // 不要返回空 url，也不要加官方没有的 opened 字段。
+            url: PANEL_LOGIN, instructions: "在刚打开的浏览器窗口里登录星驰（xingchiapi.com），登录完插件会自动接手。",
+            method: "auto",
             callback: async () => {
               try {
                 const found = await session.session(5 * 60 * 1000);
@@ -138,7 +150,7 @@ export const xingchiAdapter = {
                 const key = await resolvePanelApiKey(panelBase, found.accessToken, ua);
                 if (!key) return { type: "failed", error: "未能确认可用的 API key，请重试登录或使用面板中已绑定分组的 key" };
                 const { groupKeys, keyGroups } = await ensureGroupKeys(panelBase, found.accessToken, ua, key);
-                return { type: "success", access: key, refresh: found.refreshToken, expires: found.expiresAt ?? 0, panelToken: found.accessToken, accountId: found.email, metadata: { email: found.email, panelToken: found.accessToken, refreshToken: found.refreshToken, groupKeys, primaryGroup: keyGroups[key] ?? 0 } };
+                return { type: "success", access: key, refresh: found.refreshToken, expires: found.expiresAt ?? 0, panelToken: found.accessToken, accountId: found.email ?? tokenFingerprintId(found.accessToken), metadata: { email: found.email, panelToken: found.accessToken, refreshToken: found.refreshToken, groupKeys, primaryGroup: keyGroups[key] ?? 0, ...(found.email ? {} : { tokenFingerprint: tokenFingerprintId(found.accessToken) }) } };
               } catch (error) { return { type: "failed", error: String(error?.message ?? error).slice(0, 500) }; }
               finally { await session.close(); }
             },
@@ -177,7 +189,7 @@ export const xingchiAdapter = {
             ctx.groupCache = { groups: Object.fromEntries(groups.map((g) => [String(g.id), { name: g.name, rate: g.rate, source: g.source }])), models: {}, primary: primaryGroup };
             await writeGroupCache(ctx, ctx.groupCache);
           } catch {}
-          return { type: "success", key, accountId: email, metadata: { email, accessToken, refreshToken, groupKeys, primaryGroup } };
+          return { type: "success", key, accountId: email ?? tokenFingerprintId(accessToken), metadata: { email, accessToken, refreshToken, groupKeys, primaryGroup, ...(email ? {} : { tokenFingerprint: tokenFingerprintId(accessToken) }) } };
         },
       },
     ];
@@ -314,6 +326,9 @@ export const xingchiAdapter = {
           try {
             await ctx.input?.client?.auth?.set?.({ path: { id: PROVIDER }, body: { ...auth, metadata: { ...(auth?.metadata ?? {}), groupKeys, primaryGroup: primary, modelGroups } } });
           } catch {}
+          // 分组都在但 /v1/models 全失败：out 是空对象，直接返回会把模型
+          // 列表清空。按官方规范兜底返回 provider.models 并打 fellBack 标记。
+          if (!Object.keys(out).length) return withFallback(provider.models, "网关暂时拉不到清单，已保留上次的列表");
           return out;
         }
       } catch {}
@@ -376,6 +391,7 @@ export const xingchiAdapter = {
     } catch (err) { return { error: String(err?.message ?? err), windows: [] }; }
   },
   async checkin(ctx, getAuth) {
+    if (ctx.checkinEnabled === false) return { outcome: "inactive", message: "已在插件设置里关闭自动签到（checkinEnabled=false）" };
     const auth = await getAuth();
     if (!apiKeyOf(auth)) return { outcome: "failed", message: "账号未登录" };
     const ua = pickUserAgent(null, ctx.userAgent);
@@ -407,17 +423,34 @@ export const xingchiAdapter = {
       return next ? { ...r, until: next } : r;
     });
   },
+  // 按官方文档：refresh 返回的字段会被合并进已保存的账号（不是替换整个
+  // 账号），形状是 {access, refresh, expires}。这里 access 必须是面板的
+  // 新 access_token（不是 API key）。但本插件的 oauth 账号此前把 API key
+  // 存在 access 里、loader 靠它发网关请求，所以必须同时用 key 字段把
+  // API key 原样带回来（apiKeyOf 优先读 key），否则续期一次就会把网关
+  // key 换成面板令牌、请求全挂。panelToken 也同步到顶层，供 panelTokenOf
+  // 直接读；metadata 同步一份，供直接读 metadata 的代码用。
+  // expires 只有续期响应给了 expires_in 才填（expiresAt>0），没给就不
+  // 返回该字段、保留旧值；填 0 会让宿主认为该账号永不续期。
   async refresh(ctx, auth) {
     const refreshToken = refreshTokenOf(auth);
     if (!refreshToken) return {};
     const renewed = await refreshPanelSession(ctx.panelBase, refreshToken, pickUserAgent(null, ctx.userAgent));
     if (!renewed) return {};
-    return { access: apiKeyOf(auth), refresh: renewed.refreshToken, expires: renewed.expiresAt, panelToken: renewed.accessToken };
+    const key = apiKeyOf(auth);
+    return {
+      access: renewed.accessToken,
+      refresh: renewed.refreshToken,
+      ...(renewed.expiresAt > 0 ? { expires: renewed.expiresAt } : {}),
+      panelToken: renewed.accessToken,
+      ...(key ? { key } : {}),
+      metadata: { ...(auth?.metadata ?? {}), accessToken: renewed.accessToken, panelToken: renewed.accessToken, refreshToken: renewed.refreshToken },
+    };
   },
 };
 
 export const _xingchiInternal = {
-  normalizeResponsesBody, parseTokenInput, apiKeyOf, panelTokenOf, refreshTokenOf, emailOf,
+  normalizeResponsesBody, parseTokenInput, apiKeyOf, panelTokenOf, refreshTokenOf, emailOf, tokenFingerprintId,
   panelBaseFrom, rateLabel, withClaudeCodeIdentity, modelInBody,
   ALLOWED_UA_TOKENS, UA_PRESETS, DEFAULT_UA,
 };

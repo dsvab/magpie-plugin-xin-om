@@ -65,7 +65,7 @@ test("ensureOmniKey：一把没有才新建 magpie-1", async () => {
     expect(createdBody.group_id).toBe(3);
   } finally { globalThis.fetch = orig; }
 });
-test("模型清单：OmniAI 固定 200000/32000，id 不带分组后缀", async () => {
+test("模型清单：OmniAI 默认不限额（由 Magpie 自己识别），id 不带分组后缀", async () => {
   const orig = globalThis.fetch;
   try {
     globalThis.fetch = async (url) => {
@@ -74,7 +74,7 @@ test("模型清单：OmniAI 固定 200000/32000，id 不带分组后缀", async 
     };
     const plugin = await OmniAIPlugin({ client: {} }, {});
     const models = await plugin.provider.models({ models: {} }, { auth: { type: "api", key: "sk-x" } });
-    expect(models["gpt-6.1-sol"].limit).toEqual({ context: 200000, output: 32000 });
+    expect(models["gpt-6.1-sol"].limit).toBeUndefined();
     expect(models["claude-opus-5"].api.npm).toBe("@ai-sdk/anthropic");
     expect(models["gpt-6.1-sol"].api.npm).toBe("@ai-sdk/openai");
   } finally { globalThis.fetch = orig; }
@@ -318,7 +318,7 @@ test("模型清单：多分组，每组一把 key，名字带倍率，id 不带 
     expect(Object.keys(models).some((id) => /-g\d+$/.test(id))).toBe(false);
     expect(Object.keys(models).some((id) => id.startsWith("gpt-image"))).toBe(false);
     expect(models["gpt-6.1-sol"].name).toBe("GPT-6.1 Sol · 0.5x");
-    expect(models["gpt-6.1-sol"].limit).toEqual({ context: 200000, output: 32000 });
+    expect(models["gpt-6.1-sol"].limit).toBeUndefined();
     expect(models["gpt-6.1-sol"].tool_call).toBe(true);
     const persisted = saved[0]?.body?.metadata;
     expect(persisted?.modelGroups?.["gpt-6.1-sol"]).toBe(3);
@@ -358,5 +358,46 @@ test("usage：余额 + 并发 + 专属额度 + 签到窗口", async () => {
     expect(out.balance).toBe("12.50 USD");
     expect(out.windows.find((w) => w.name === "专属额度")?.display).toBe("2.00 额度");
     expect(out.windows.find((w) => w.name === "每日签到")?.display).toContain("今日可签到");
+  } finally { globalThis.fetch = orig; }
+});
+
+test("M7 refresh：OmniAI 补齐顶层 access/refresh/expires，API key 用 key 字段带回", async () => {
+  const orig = globalThis.fetch;
+  try {
+    globalThis.fetch = async (url) => {
+      if (String(url).endsWith("/api/v1/auth/refresh")) return Response.json({ code: 0, data: { access_token: "jwt-new", refresh_token: "r-new", expires_in: 7200 } });
+      return Response.json({ code: 0, data: {} });
+    };
+    const plugin = await OmniAIPlugin({ client: {} }, {});
+    const r = await plugin.auth.refresh({ type: "api", key: "sk-old", metadata: { accessToken: "jwt-old", refreshToken: "r-old" } });
+    expect(r.access).toBe("jwt-new");
+    expect(r.key).toBe("sk-old");
+    expect(r.panelToken).toBe("jwt-new");
+    expect(r.refresh).toBe("r-new");
+    expect(r.expires).toBeGreaterThan(Date.now());
+    expect(r.metadata.accessToken).toBe("jwt-new");
+  } finally { globalThis.fetch = orig; }
+});
+test("M7 refresh：OmniAI 无 refresh token 时抛登录过期", async () => {
+  const plugin = await OmniAIPlugin({ client: {} }, {});
+  await expect(plugin.auth.refresh({ type: "api", key: "sk-old", metadata: {} })).rejects.toMatchObject({ signIn: "expired" });
+});
+test("M4 listModels：OmniAI 多分组全失败返回兜底并打 fellBack，不清空", async () => {
+  const orig = globalThis.fetch;
+  try {
+    globalThis.fetch = async (url) => {
+      const u = String(url);
+      if (u.includes("/groups/available")) return Response.json({ code: 0, data: [{ id: 3, name: "A", rate_multiplier: 1 }] });
+      if (new URL(u).pathname.includes("/keys")) return Response.json({ code: 0, data: { items: [{ id: 1, group_id: 3, status: "active", key: "sk-g3" }] } });
+      if (u.endsWith("/models")) return Response.json({ code: 0, data: [] });
+      if (u.includes("/user/profile")) return Response.json({ code: 0, data: { balance: 10, dedicated_balance: 0 } });
+      return Response.json({ code: 0, data: {} });
+    };
+    const plugin = await OmniAIPlugin({ client: { auth: { set: async () => {} } } }, {});
+    const fallback = { "gpt-6.1-sol": { id: "gpt-6.1-sol", name: "GPT-6.1 Sol" } };
+    const out = await plugin.provider.models({ models: fallback }, { auth: { type: "api", key: "sk-g3", metadata: { accessToken: "jwt", primaryGroup: 3 } } });
+    expect(Object.keys(out)).toEqual(["gpt-6.1-sol"]);
+    expect(out[Symbol.for("magpie.fellBack")]).toBe(true);
+    expect(out[Symbol.for("magpie.fellBackWhy")]).toContain("已保留上次的列表");
   } finally { globalThis.fetch = orig; }
 });

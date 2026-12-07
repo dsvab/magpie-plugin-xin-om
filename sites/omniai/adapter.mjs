@@ -12,7 +12,7 @@ import { httpJson, unwrap } from "../../core/http.mjs";
 import { refreshSession, refreshPanelSession, persistRefreshed, ensureFreshPanelAuth, isPanelTokenExpired } from "../../core/panel.mjs";
 import { panelRequest } from "../../core/panel.mjs";
 import { ensureOmniKey, listGroups, collectGroupKeys, ensureGroupKeys, isActiveKey } from "../../core/keys.mjs";
-import { modelEntry, listModels, isClaudeId } from "../../core/models.mjs";
+import { modelEntry, listModels, isClaudeId, resolveModelLimits, withFallback } from "../../core/models.mjs";
 import { classifyCheckin, runCheckin } from "../../core/checkin.mjs";
 import { checkinWindow } from "../../core/usage.mjs";
 import { probeToolSupport, cachedProbe, rememberProbe, mapWithLimit } from "../../core/probe.mjs";
@@ -94,7 +94,7 @@ export const omniaiAdapter = {
   declareProvider(ctx) {
     return {
       name: "OmniAI", npm: "@ai-sdk/openai", api: ctx.apiBase,
-      models: Object.fromEntries(FALLBACK_MODELS.map((id) => [id, modelEntry(id, { apiUrl: ctx.apiBase })])),
+      models: Object.fromEntries(FALLBACK_MODELS.map((id) => [id, modelEntry(id, { ...resolveModelLimits(id, ctx.siteOptions), apiUrl: ctx.apiBase })])),
     };
   },
   loginMethods(ctx) {
@@ -270,7 +270,7 @@ export const omniaiAdapter = {
               const label = rateLabel(g.rate);
               const baseName = row.display_name ?? id;
               const name = `${baseName} · ${label}` + (rateSeen.get(label) > 1 && g.name ? `（${g.name}）` : "") + (groupUsable(g, balances) ? "" : "（余额不足）");
-              const entry = modelEntry(id, { name, context: 200000, output: 32000, apiUrl: ctx.apiBase, rate: g.rate });
+              const entry = modelEntry(id, { name, ...resolveModelLimits(id, ctx.siteOptions), apiUrl: ctx.apiBase, rate: g.rate });
               out[id] = entry;
               toolProbes.push({ id, key: gkey, entry });
               if (!modelGroup.has(id)) modelGroup.set(id, g.id);
@@ -290,6 +290,9 @@ export const omniaiAdapter = {
           try {
             await ctx.input?.client?.auth?.set?.({ path: { id: PROVIDER }, body: { ...auth, metadata: { ...(auth?.metadata ?? {}), groupKeys, primaryGroup: primary, modelGroups } } });
           } catch {}
+          // 分组都在但 /v1/models 全失败：out 是空对象，直接返回会把模型
+          // 列表清空。按官方规范兜底返回 provider.models 并打 fellBack 标记。
+          if (!Object.keys(out).length) return withFallback(provider.models, "网关暂时拉不到清单，已保留上次的列表");
           return out;
         }
       } catch {}
@@ -306,7 +309,7 @@ export const omniaiAdapter = {
       const group = groupId ? cache?.groups?.[String(groupId)] : null;
       const label = group ? rateLabel(group.rate) : "";
       const name = group ? `${row.display_name ?? id} · ${label}` : (row.display_name ?? id);
-      out[id] = modelEntry(id, { name, context: 200000, output: 32000, apiUrl: ctx.apiBase, rate: group?.rate });
+      out[id] = modelEntry(id, { name, ...resolveModelLimits(id, ctx.siteOptions), apiUrl: ctx.apiBase, rate: group?.rate });
     }
     await mapWithLimit(Object.keys(out), 4, async (id) => {
       const cached = cachedProbe(ctx.apiBase, key, id);
@@ -359,6 +362,13 @@ export const omniaiAdapter = {
     return out;
   },
   refreshLead: 5 * 60 * 1000,
+  // 按官方文档写 refresh：返回 {access, refresh, expires} 顶层字段（宿主
+  // 合并进已保存的账号）。access 必须是面板的新 access_token；同时用 key
+  // 字段把网关 API key 原样带回来（loader 优先读 key），panelToken 同步
+  // 到顶层，metadata 同步一份。expires 只有响应给了 expires_in 才填。
+  // 注意：宿主只对带 expires 的账号在过期前调用 refresh；纯 API key
+  // 登录的账号没有 expires，宿主不会调这个钩子，面板续期仍靠 usage /
+  // checkin 里的 ensureFreshPanelAuth 兜底。
   async refresh(ctx, stored) {
     const refreshToken = String(stored?.metadata?.refreshToken ?? stored?.refresh ?? "").trim();
     const signInExpired = () => { const e = new Error("登录已过期，请重新登录"); e.signIn = "expired"; return e; };
@@ -370,9 +380,20 @@ export const omniaiAdapter = {
     }
     const data = unwrap(r.json) ?? {};
     if (!data.access_token) return {};
-    return { ...stored, metadata: { ...(stored?.metadata ?? {}), accessToken: data.access_token, refreshToken: data.refresh_token || refreshToken } };
+    const nextRefresh = data.refresh_token || refreshToken;
+    const expires = typeof data.expires_in === "number" && data.expires_in > 0 ? Date.now() + data.expires_in * 1000 : undefined;
+    const key = String(stored?.key ?? "").trim();
+    return {
+      access: data.access_token,
+      refresh: nextRefresh,
+      ...(expires ? { expires } : {}),
+      panelToken: data.access_token,
+      ...(key ? { key } : {}),
+      metadata: { ...(stored?.metadata ?? {}), accessToken: data.access_token, refreshToken: nextRefresh, panelToken: data.access_token },
+    };
   },
   async checkin(ctx, getAuth) {
+    if (ctx.checkinEnabled === false) return { outcome: "inactive", message: "已在插件设置里关闭自动签到（checkinEnabled=false）" };
     let auth = await getAuth();
     try { auth = (await ensureFreshPanelAuth(ctx.input, PROVIDER, ctx.panelBase, auth)) || auth; } catch {}
     const token = String(auth?.metadata?.accessToken ?? auth?.access ?? auth?.accessToken ?? "").trim();

@@ -7,9 +7,12 @@ export function classifyCheckin(status, amount) {
   if (status.enabled === false) {
     return { outcome: "inactive", message: "站点当前没有开启每日签到活动" };
   }
-  if (status.claimed_today === true || status.checked_in === true) {
+  if (status.claimed_today === true || status.checked_in === true || status.can_checkin === false) {
+    // can_checkin === false（OmniAI）= 今天已无可领，等同已签：返回 done，
+    // 绝不能走到下面的 claimed 分支（否则会报“签到成功，获得 0 额度”）。
+    // streak 优先用状态里的 streak（连续天数），没有才拿 total_count（累计次数）充数。
+    const streak = typeof status.streak === "number" ? status.streak : typeof status.total_count === "number" ? status.total_count : undefined;
     const total = typeof status.total_count === "number" ? status.total_count : undefined;
-    const streak = typeof status.streak === "number" ? status.streak : total;
     return {
       outcome: "done",
       ...(streak !== undefined ? { streak } : {}),
@@ -19,7 +22,7 @@ export function classifyCheckin(status, amount) {
   return {
     outcome: "claimed",
     credit: typeof amount === "number" ? amount : undefined,
-    streak: typeof status.total_count === "number" ? status.total_count : undefined,
+    streak: typeof status.streak === "number" ? status.streak : typeof status.total_count === "number" ? status.total_count : undefined,
     message: `签到成功，获得 ${typeof amount === "number" ? amount : 0} 额度`,
   };
 }
