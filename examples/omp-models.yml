@@ -1,0 +1,35 @@
+# 星驰网关 (https://api.xingchiapi.com)
+# OpenAI Responses 兼容。注意：
+#  - 网关拒绝 previous_response_id（store 链路），必须 statefulResponses: false 全量回放。
+#  - 网关按 User-Agent 的第一段判定客户端，只放行真实编程客户端
+#    （omp/ pi/ opencode/ claude-cli/ cline/ cursor/ …），其余 403 client_not_allowed。
+#  - 历史固定 100/95：超过 100 条 user 消息时，插件保留最近 95 条原生，更早的打包成一条 JSON 消息。
+#  - 密钥放在 ~/.omp/agent/.env 的 XINGCHI_API_KEY。
+providers:
+  xingchi:
+    baseUrl: https://api.xingchiapi.com/v1
+    api: openai-responses
+    apiKey: XINGCHI_API_KEY
+    headers:
+      User-Agent: "omp/18.22.2"
+    compat:
+      statefulResponses: false
+    models:
+      - id: gpt-5.6
+        name: GPT-5.6
+        reasoning: true
+        input: [text]
+        contextWindow: 1050000
+        maxTokens: 128000
+      - id: gpt-6.1-sol
+        name: GPT-6.1 Sol
+        reasoning: true
+        input: [text]
+        contextWindow: 1050000
+        maxTokens: 128000
+      - id: gpt-5.4-mini
+        name: GPT-5.4 Mini
+        reasoning: true
+        input: [text]
+        contextWindow: 400000
+        maxTokens: 128000

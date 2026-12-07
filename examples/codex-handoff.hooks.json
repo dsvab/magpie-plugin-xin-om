@@ -1,0 +1,1 @@
+{"hooks":{"Stop":[{"hooks":[{"command":"node \"<插件绝对路径>/scripts/codex-handoff.mjs\" magpie --all-projects","timeout":120,"type":"command"}]}]}}
