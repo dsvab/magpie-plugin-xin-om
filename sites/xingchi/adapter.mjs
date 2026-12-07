@@ -12,7 +12,7 @@ import { parseGatewayUsage, checkinWindow } from "../../core/usage.mjs";
 import { probeToolSupport, cachedProbe, rememberProbe, mapWithLimit } from "../../core/probe.mjs";
 import { ALLOWED_UA_TOKENS, UA_PRESETS, DEFAULT_UA, uaToken, resolveUserAgent, pickUserAgent } from "../../core/ua.mjs";
 import { MODELS, CLAUDE_OPUS_MODELS, isClaudeModel, liveModelLimit, modelDisplayName } from "./models.mjs";
-import { packResponsesHistory, countResponsesModelTurns } from "../../core/history.mjs";
+import { packResponsesHistory, packChatMessages, countResponsesModelTurns } from "../../core/history.mjs";
 import { normalizeResponsesBody as coreNormalize, withClaudeCodeIdentity as coreWithIdentity } from "../../core/responses.mjs";
 import { openBrowserSession } from "./browser.mjs";
 
@@ -230,6 +230,16 @@ export const xingchiAdapter = {
             claudeRequest = isClaudeModel(parsed?.model);
           } catch {}
           serialized = normalizeResponsesBody(originalText, { historyPacking });
+          // Chat Completions 体（messages 字段）：normalizeResponsesBody 只改写
+          // Responses 体，这里补上同一条固定 100/95 历史封装，两站、两种体一致。
+          if (historyPacking) {
+            try {
+              const parsed = JSON.parse(serialized);
+              if (parsed && typeof parsed === "object" && Array.isArray(parsed.messages)) {
+                serialized = JSON.stringify({ ...parsed, messages: packChatMessages(parsed.messages) });
+              }
+            } catch {}
+          }
           body = encode(serialized);
           replayable = true;
         }

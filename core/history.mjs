@@ -55,6 +55,74 @@ function archiveValue(value, attachments) {
   return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, archiveValue(v, attachments)]));
 }
 
+// ---- Chat Completions messages ----
+// 与 Responses input 用同一条固定规则：user 消息超过 100 条时保留最近 95 条
+// 原生，更早的打包成一条 user 消息。区别只在容器形状：Chat 的 content 是
+// 字符串，所以归档消息是 { role: "user", content: HISTORY_HEADER + "\n\n" + JSON }，
+// 而 Responses 归档是 content 数组里的 [说明头, JSON] 两个 input_text 块。
+// 开头的 system 消息不进归档、原样保留在最前面（进归档会丢掉 system 作用）；
+// 工具调用与其结果不拆散：切点前若有 tool_call 还没配上 tool 结果，切点前移到
+// 该次调用起点。固定 100/95，不做动态轮次学习。
+export function unpackChatArchive(message) {
+  if (!message || message.role !== "user") return null;
+  const content = message.content;
+  if (typeof content === "string") {
+    if (!content.startsWith(HISTORY_HEADER)) return null;
+    try {
+      const archived = JSON.parse(content.slice(HISTORY_HEADER.length).trim());
+      return Array.isArray(archived) ? { archived, attachments: [] } : null;
+    } catch { return null; }
+  }
+  if (Array.isArray(content)) {
+    if (content[0]?.text !== HISTORY_HEADER) return null;
+    if (content[1]?.type !== "input_text") return null;
+    try {
+      const archived = JSON.parse(content[1].text);
+      return Array.isArray(archived) ? { archived, attachments: [] } : null;
+    } catch { return null; }
+  }
+  return null;
+}
+
+export function packChatMessages(messages, { maxUserTurns = MAX_USER_TURNS, keepUserTurns = KEEP_USER_TURNS } = {}) {
+  if (!Array.isArray(messages)) return messages;
+  // 开头的 system 消息原样保留，不进归档、不计轮次。
+  let sysEnd = 0;
+  while (sysEnd < messages.length && messages[sysEnd]?.role === "system") sysEnd++;
+  const head = messages.slice(0, sysEnd);
+  let body = messages.slice(sysEnd);
+  // 先展开已有的旧封装，避免 JSON 层层嵌套。
+  let flat = body;
+  const previous = body.length ? unpackChatArchive(body[0]) : null;
+  if (previous) flat = [...previous.archived, ...body.slice(1)];
+  const userIdx = [];
+  flat.forEach((item, i) => { if (item?.role === "user") userIdx.push(i); });
+  if (userIdx.length <= maxUserTurns) return messages;
+  // 切点：保留最近 keepUserTurns 条 user 消息，切点落在一条 user 消息开头。
+  let cut = userIdx[userIdx.length - keepUserTurns];
+  // 安全边界：切点前若有工具调用（assistant 的 tool_calls）还没配上 tool 结果
+  //（role 为 tool 且 tool_call_id 对应），把切点前移到该次调用起点。
+  const calls = new Map();
+  const outputs = new Map();
+  flat.forEach((item, i) => {
+    if (Array.isArray(item?.tool_calls)) {
+      for (const call of item.tool_calls) {
+        if (typeof call?.id === "string") calls.set(call.id, i);
+      }
+    }
+    if (item?.role === "tool" && typeof item?.tool_call_id === "string" && !outputs.has(item.tool_call_id)) outputs.set(item.tool_call_id, i);
+  });
+  // 调用和结果不拆散：调用在切点前、结果在切点后（或根本没有结果）时，
+  // 切点前移到该次调用起点，整对留在原生尾巴里。
+  for (const [callId, idx] of calls) {
+    if (idx < cut && (!outputs.has(callId) || outputs.get(callId) >= cut)) cut = Math.min(cut, idx);
+  }
+  if (cut <= 0) return messages;
+  const archived = flat.slice(0, cut);
+  const archiveMessage = { role: "user", content: `${HISTORY_HEADER}\n\n${JSON.stringify(archived)}` };
+  return [...head, archiveMessage, ...flat.slice(cut)];
+}
+
 export function countResponsesModelTurns(input) {
   if (!Array.isArray(input)) return 0;
   return input.filter((item) =>

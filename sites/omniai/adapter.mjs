@@ -18,6 +18,7 @@ import { checkinWindow } from "../../core/usage.mjs";
 import { probeToolSupport, cachedProbe, rememberProbe, mapWithLimit } from "../../core/probe.mjs";
 import { DEFAULT_UA, pickUserAgent } from "../../core/ua.mjs";
 import { normalizeResponsesBody as coreNormalize, withClaudeCodeIdentity as coreWithIdentity, CLAUDE_CODE_IDENTITY } from "../../core/responses.mjs";
+import { packChatMessages } from "../../core/history.mjs";
 import { FALLBACK_MODELS } from "./models.mjs";
 
 export const PROVIDER = "omniai";
@@ -193,12 +194,21 @@ export const omniaiAdapter = {
             claudeRequest = isClaudeId(parsed?.model);
           } catch {}
           // Responses 体走完整改写（含 100/95 历史封装）；Chat Completions 体
-          // （messages 字段）只补 Claude 身份，不做 Responses 改写。
+          // （messages 字段）不做 Responses 改写，但同样走固定 100/95 历史封装，
+          // 再补 Claude 身份。两站、两种体都是一条规则。
           let serialized = originalText;
           try {
             const parsed = JSON.parse(originalText);
             if (parsed && typeof parsed === "object" && "input" in parsed) {
               serialized = normalizeResponsesBody(originalText, { historyPacking });
+            } else if (parsed && typeof parsed === "object" && Array.isArray(parsed.messages)) {
+              let out = parsed;
+              if (historyPacking) out = { ...out, messages: packChatMessages(out.messages) };
+              if (claudeRequest) {
+                const identified = withClaudeCodeIdentity(out);
+                if (identified !== out) out = identified;
+              }
+              serialized = JSON.stringify(out);
             } else if (claudeRequest && parsed && typeof parsed === "object") {
               const identified = withClaudeCodeIdentity(parsed);
               if (identified !== parsed) serialized = JSON.stringify(identified);

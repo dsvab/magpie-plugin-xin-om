@@ -6,7 +6,7 @@ import { createPlugin } from "./core/plugin.mjs";
 import { xingchiAdapter, _xingchiInternal } from "./sites/xingchi/adapter.mjs";
 import { omniaiAdapter, _omniaiInternal } from "./sites/omniai/adapter.mjs";
 import { normalizeResponsesBody as xingchiNormalize } from "./sites/xingchi/adapter.mjs";
-import { packResponsesHistory } from "./sites/xingchi/history.mjs";
+import { packResponsesHistory, packChatMessages } from "./sites/xingchi/history.mjs";
 import { unwrap, isSuccess, extractList } from "./core/http.mjs";
 import { classifyCheckin, runCheckin } from "./core/checkin.mjs";
 import { modelEntry } from "./core/models.mjs";
@@ -24,6 +24,7 @@ export const _internal = {
   omniai: _omniaiInternal,
   normalizeResponsesBody: xingchiNormalize,
   packResponsesHistory,
+  packChatMessages,
   unwrap, isSuccess, extractList,
   classifyCheckin, runCheckin,
   modelEntry,

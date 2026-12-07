@@ -1,5 +1,5 @@
 import { test, expect } from "bun:test";
-import { packResponsesHistory, HISTORY_HEADER, MAX_USER_TURNS, KEEP_USER_TURNS } from "../sites/xingchi/history.mjs";
+import { packResponsesHistory, packChatMessages, HISTORY_HEADER, MAX_USER_TURNS, KEEP_USER_TURNS } from "../sites/xingchi/history.mjs";
 import { _internal } from "../index.mjs";
 
 function userInput(n) {
@@ -68,4 +68,68 @@ test("normalizeResponsesBody：GPT max 落到 xhigh，Claude 保留 max", () => 
 test("historyPacking=false 时不打包", () => {
   const out = JSON.parse(_internal.normalizeResponsesBody(JSON.stringify({ model: "gpt-6.1-sol", input: userInput(101) }), { historyPacking: false }));
   expect(out.input.length).toBe(202);
+});
+
+// ---- Chat Completions messages：同一条固定 100/95 规则 ----
+function chatMessages(n) {
+  const messages = [];
+  for (let i = 0; i < n; i++) {
+    messages.push({ role: "user", content: `user ${i}` });
+    messages.push({ role: "assistant", content: `reply ${i}` });
+  }
+  return messages;
+}
+test("Chat：100 条 user 不打包", () => {
+  const messages = chatMessages(100);
+  expect(packChatMessages(messages)).toBe(messages);
+});
+test("Chat：101 条 user 打包成 95 条原生 + 1 条归档，归档是原文 JSON 不是摘要", () => {
+  const out = packChatMessages(chatMessages(101));
+  expect(out[0].role).toBe("user");
+  expect(typeof out[0].content).toBe("string");
+  expect(out[0].content.startsWith(HISTORY_HEADER)).toBe(true);
+  const archived = JSON.parse(out[0].content.slice(HISTORY_HEADER.length).trim());
+  expect(Array.isArray(archived)).toBe(true);
+  expect(JSON.stringify(archived)).toContain("user 0");
+  expect(JSON.stringify(archived)).toContain("reply 5");
+  const nativeUsers = out.slice(1).filter((x) => x.role === "user");
+  expect(nativeUsers.length).toBe(95);
+  expect(nativeUsers[0].content).toBe("user 6");
+  expect(nativeUsers.at(-1).content).toBe("user 100");
+});
+test("Chat：再次打包不嵌套", () => {
+  const once = packChatMessages(chatMessages(101));
+  const more = [...once];
+  for (let i = 101; i < 111; i++) more.push({ role: "user", content: `user ${i}` });
+  const twice = packChatMessages(more);
+  expect(twice[0].content.startsWith(HISTORY_HEADER)).toBe(true);
+  const archived = JSON.parse(twice[0].content.slice(HISTORY_HEADER.length).trim());
+  expect(JSON.stringify(archived)).toContain("user 0");
+  expect(JSON.stringify(archived).split(HISTORY_HEADER).length).toBe(1);
+});
+test("Chat：开头的 system 消息原样保留在最前面，不进归档", () => {
+  const messages = [{ role: "system", content: "be helpful" }, ...chatMessages(101)];
+  const out = packChatMessages(messages);
+  expect(out[0]).toEqual({ role: "system", content: "be helpful" });
+  expect(out[1].content.startsWith(HISTORY_HEADER)).toBe(true);
+  const archived = JSON.parse(out[1].content.slice(HISTORY_HEADER.length).trim());
+  expect(JSON.stringify(archived)).not.toContain("be helpful");
+  expect(out.slice(2).filter((x) => x.role === "user").length).toBe(95);
+});
+test("Chat：工具调用与其结果不拆散", () => {
+  const messages = [];
+  for (let i = 0; i < 101; i++) {
+    messages.push({ role: "user", content: `user ${i}` });
+    if (i === 5) {
+      messages.push({ role: "assistant", content: null, tool_calls: [{ id: "call_t1", type: "function", function: { name: "get_time", arguments: "{}" } }] });
+    }
+    if (i === 7) messages.push({ role: "tool", tool_call_id: "call_t1", content: "12:00" });
+    messages.push({ role: "assistant", content: `reply ${i}` });
+  }
+  const out = packChatMessages(messages);
+  expect(out[0].content.startsWith(HISTORY_HEADER)).toBe(true);
+  const archived = JSON.parse(out[0].content.slice(HISTORY_HEADER.length).trim());
+  // 切点前移到工具调用起点：归档里没有这次调用，调用和结果都在原生尾巴里。
+  expect(JSON.stringify(archived)).not.toContain("call_t1");
+  expect(JSON.stringify(out.slice(1))).toContain("call_t1");
 });

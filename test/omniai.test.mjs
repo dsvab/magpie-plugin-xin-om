@@ -202,6 +202,63 @@ test("loader：historyPacking=false 时不打包（omniai 选项）", async () =
     expect(seenBody.input.length).toBe(101);
   } finally { globalThis.fetch = orig; }
 });
+test("loader：Chat Completions 101 条 user 消息也打包成 95 条原生 + 1 条归档", async () => {
+  const orig = globalThis.fetch;
+  let seenBody = null;
+  try {
+    globalThis.fetch = async (input, init) => {
+      seenBody = JSON.parse(String(init.body));
+      return new Response(JSON.stringify({ choices: [] }), { status: 200 });
+    };
+    const plugin = await OmniAIPlugin({ client: {} }, {});
+    const loader = await plugin.auth.loader(async () => ({ type: "api", key: "sk-x" }));
+    const messages = [];
+    for (let i = 0; i < 101; i++) {
+      messages.push({ role: "user", content: `user ${i}` });
+      messages.push({ role: "assistant", content: `reply ${i}` });
+    }
+    await loader.fetch("https://sub.omniai.cc/v1/chat/completions", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model: "gpt-6.1-sol", messages }),
+    });
+    expect(seenBody.messages[0].role).toBe("user");
+    expect(seenBody.messages[0].content).toContain("EARLIER CONVERSATION");
+    const archived = JSON.parse(seenBody.messages[0].content.split("\n\n").slice(-1)[0]);
+    expect(JSON.stringify(archived)).toContain("user 0");
+    const nativeUsers = seenBody.messages.slice(1).filter((x) => x.role === "user");
+    expect(nativeUsers.length).toBe(95);
+    expect(nativeUsers[0].content).toBe("user 6");
+    expect(nativeUsers.at(-1).content).toBe("user 100");
+  } finally { globalThis.fetch = orig; }
+});
+test("loader：Chat 100 条 user 不打包；historyPacking=false 时 101 条也不打包", async () => {
+  const orig = globalThis.fetch;
+  let seenBody = null;
+  try {
+    globalThis.fetch = async (input, init) => {
+      seenBody = JSON.parse(String(init.body));
+      return new Response(JSON.stringify({ choices: [] }), { status: 200 });
+    };
+    const plugin = await OmniAIPlugin({ client: {} }, {});
+    const loader = await plugin.auth.loader(async () => ({ type: "api", key: "sk-x" }));
+    const messages100 = [];
+    for (let i = 0; i < 100; i++) messages100.push({ role: "user", content: `user ${i}` });
+    await loader.fetch("https://sub.omniai.cc/v1/chat/completions", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model: "gpt-6.1-sol", messages: messages100 }),
+    });
+    expect(seenBody.messages).toEqual(messages100);
+    const pluginOff = await OmniAIPlugin({ client: {} }, { omniai: { historyPacking: false } });
+    const loaderOff = await pluginOff.auth.loader(async () => ({ type: "api", key: "sk-x" }));
+    const messages101 = [];
+    for (let i = 0; i < 101; i++) messages101.push({ role: "user", content: `user ${i}` });
+    await loaderOff.fetch("https://sub.omniai.cc/v1/chat/completions", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model: "gpt-6.1-sol", messages: messages101 }),
+    });
+    expect(seenBody.messages.length).toBe(101);
+  } finally { globalThis.fetch = orig; }
+});
 test("loader：按 modelGroups 换分组 key，缺 key 时 503；UA 403 client_not_allowed 时用默认 UA 重试", async () => {
   const orig = globalThis.fetch;
   let seenAuth = null, calls = 0;

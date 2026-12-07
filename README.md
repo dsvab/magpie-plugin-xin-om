@@ -117,9 +117,14 @@ magpie plugin options magpie-plugin-xin-om '{"xingchi":{"userAgent":"claude"},"o
 
 ## 两站共有的行为（星驰、OmniAI 一样）
 
-### 历史封装：固定 100/95
+### 历史封装：固定 100/95（两站、两种体都一样）
 
-Responses `input` 里 user 消息超过 **100** 条时，保留最近 **95** 条 user 消息的原生结构，更早的历史打包成**一条** user 消息，内容是原文 JSON 数组（带说明头），不是摘要，角色与字段原样保留。再次超限时先展开旧封装再打包，不会层层嵌套。`historyPacking=false` 可关闭（按站点分：`xingchi.historyPacking` / `omniai.historyPacking`）。
+轮次上限是**固定 100/95，不是动态学的**：user 消息超过 **100** 条就触发，保留最近 **95** 条 user 消息的原生结构，更早的历史打包成**一条** user 消息，内容是原文 JSON 数组（带说明头），不是摘要，角色与字段原样保留。再次超限时先展开旧封装再打包，不会层层嵌套。`historyPacking=false` 可关闭（按站点分：`xingchi.historyPacking` / `omniai.historyPacking`）。
+
+这条规则同时适用于两种请求体，两站都一样：
+
+- **Responses 体**（`input` 字段）：归档消息是 content 数组里的两个 `input_text` 块（说明头 + JSON），图片/文件/音频附件会以 `archived_attachment` 编号形式附在后面。
+- **Chat Completions 体**（`messages` 字段，OmniAI 主要走这个）：归档消息是 `{ role: "user", content: "说明头\n\nJSON" }`，同样是原文 JSON、不是摘要。开头的 system 消息不进归档、原样保留在最前面；工具调用和它的结果不拆散（调用在切点前、结果在切点后时，切点前移到该次调用起点）。
 
 ### Responses 协议改写
 
